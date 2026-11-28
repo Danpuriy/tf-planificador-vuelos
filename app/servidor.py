@@ -12,7 +12,7 @@ Este archivo es el "puente" entre los algoritmos y el navegador.
         GET /health               -> chequeo de salud (lo usa Render)
         GET /api/estadisticas     -> números del grafo
         GET /api/aeropuertos?q=   -> autocompletado de aeropuertos
-        GET /api/ruta?origen=&destino= -> BFS + Dijkstra + Bellman-Ford de una ruta
+        GET /api/ruta?origen=&destino= -> tres opciones: tiempo, costo y escalas
   3) ARRANQUE LOCAL: al final del archivo.
 
 ¿QUÉ ES UN ENDPOINT?
@@ -36,6 +36,8 @@ from fastapi.staticfiles import StaticFiles
 
 from algoritmos import ResultadoRuta
 from cargador_datos import cargar_grafo
+from horarios import hora_a_minutos
+from itinerarios import destacados, recolectar
 
 
 # ===========================================================================
@@ -43,6 +45,9 @@ from cargador_datos import cargar_grafo
 # ===========================================================================
 DIR_APP = Path(__file__).resolve().parent
 DIR_ESTATICOS = DIR_APP / "static"
+
+# Cuántos boletos se mandan a la web en la lista completa.
+MAX_ITINERARIOS = 20
 
 
 # ===========================================================================
@@ -148,14 +153,52 @@ def _resultado_publico(resultado: ResultadoRuta, tiempo_ms: float) -> dict:
     return datos
 
 
-def _entrada_comparacion(resultado: ResultadoRuta, tiempo_ms: float) -> dict:
+def _opcion_publica(
+    itinerario,
+    tiempo_ms: float | None = None,
+    criterio: str | None = None,
+) -> dict:
+    """Convierte un Itinerario a JSON con lo que necesita la web.
+
+    Agrega las coordenadas de cada aeropuerto (para el mapa), el algoritmo que
+    propuso ese camino y, si corresponde, el criterio con el que se destacó.
+    """
+    if itinerario is None:
+        return {
+            "encontrada": False,
+            "camino": [],
+            "tramos": 0,
+            "escalas": 0,
+            "detalle_tramos": [],
+            "puntos": [],
+        }
+
+    datos = itinerario.a_diccionario()
+    datos["encontrada"] = True
+    datos["algoritmo"] = itinerario.algoritmo
+    datos["puntos"] = [_info_publica(iata) for iata in itinerario.camino]
+
+    if tiempo_ms is not None:
+        datos["tiempo_ms"] = round(tiempo_ms, 3)
+    if criterio is not None:
+        datos["criterio"] = criterio
+
+    return datos
+
+
+def _entrada_comparacion(
+    resultado: ResultadoRuta, tiempo_ms: float, criterio: str
+) -> dict:
     """Versión liviana de un resultado, solo para la tabla de comparación.
 
     La comparación no necesita coordenadas ni el detalle de cada tramo:
     alcanza con qué algoritmo, qué ruta, cuánto midió y cuánto tardó.
+
+    `criterio` dice qué minimiza esa corrida ("tramos", "tiempo", "costo").
     """
     return {
         "algoritmo": resultado.algoritmo,
+        "criterio": criterio,
         "encontrada": resultado.encontrada,
         "camino": resultado.camino,
         "distancia_total_km": round(resultado.distancia_total_km, 2),
@@ -224,35 +267,44 @@ def buscar_aeropuertos(
 
 
 # ===========================================================================
-# ENDPOINT: calcular la ruta (BFS + Dijkstra + Bellman-Ford)
+# ENDPOINT: calcular las tres opciones de una ruta
 # ===========================================================================
 @app.get("/api/ruta")
-def calcular_ruta(origen: str, destino: str, validar: bool = False):
-    """Calcula la ruta con BFS y Dijkstra, y opcionalmente valida con Bellman-Ford.
+def calcular_ruta(
+    origen: str,
+    destino: str,
+    validar: bool = False,
+    hora: str = "08:00",
+):
+    """Calcula las tres opciones que ofrece la app, como una aerolínea real.
+
+    OPCIONES:
+        rapida         -> Dijkstra con peso = tiempo (escalas incluidas).
+        barata         -> Dijkstra con peso = costo.
+        menos_escalas  -> BFS (menor cantidad de tramos).
 
     PARÁMETRO `validar`:
-        False (por defecto) -> BFS + Dijkstra. Camino rápido (~4 ms medidos).
-        True                -> agrega Bellman-Ford y la tabla de comparación.
-                               Cuesta ~35 ms extra porque Bellman-Ford es O(V·E).
+        False (por defecto) -> las tres opciones. Camino rápido.
+        True                -> agrega Bellman-Ford-tiempo (que debe coincidir
+                               con Dijkstra-tiempo), la tabla de comparación y
+                               la ruta de menor distancia como referencia.
 
-    PSEUDOCÓDIGO:
-        1. Normalizar origen y destino a mayúsculas.
-        2. Si alguno no existe en el grafo -> responder error 404.
-        3. Medir tiempo y ejecutar BFS   -> resultado_bfs.
-        4. Medir tiempo y ejecutar Dijkstra -> resultado_dijkstra.
-        5. Si `validar` es True:
-             a. Medir tiempo y ejecutar Bellman-Ford -> resultado_bellman.
-             b. Agregar la tabla de comparación de los tres.
-        6. Devolver los resultados con su información y coordenadas.
+    PARÁMETRO `hora`:
+        Hora de salida pedida, en formato "HH:MM". Los boletos se arman con esa
+        hora como piso: nada despega antes. Por defecto 08:00.
+
+    ¿POR QUÉ BELLMAN-FORD ES OPCIONAL?
+        Es O(V·E): medido, el endpoint tarda unos pocos ms sin validar y
+        ~10 veces más con validar. Solo corre cuando el panel lo pide.
 
     COMPLEJIDAD:
-        BFS: O(V+E) · Dijkstra: O((V+E) log V) · Bellman-Ford: O(V·E) con
-        terminación temprana. Bellman-Ford solo corre si se pide.
+        BFS O(V+E) · Dijkstra O((V+E) log V) dos veces · Bellman-Ford O(V·E)
+        solo si `validar` es True.
     """
     o = origen.strip().upper()
     d = destino.strip().upper()
 
-    # Paso 2: validar que existan.
+    # Validar que existan.
     if not GRAFO.tiene_nodo(o):
         return JSONResponse(
             status_code=404,
@@ -264,45 +316,72 @@ def calcular_ruta(origen: str, destino: str, validar: bool = False):
             content={"error": f"El aeropuerto de destino '{d}' no existe."},
         )
 
-    # Paso 3: BFS cronometrado.
-    inicio_bfs = time.perf_counter()
-    resultado_bfs = GRAFO.bfs_min_escalas(o, d)
-    tiempo_bfs = (time.perf_counter() - inicio_bfs) * 1000  # milisegundos
+    hora_min = hora_a_minutos(hora)
 
-    # Paso 4: Dijkstra cronometrado.
-    inicio_dijkstra = time.perf_counter()
-    resultado_dijkstra = GRAFO.dijkstra_min_distancia(o, d)
-    tiempo_dijkstra = (time.perf_counter() - inicio_dijkstra) * 1000
+    # Los cuatro caminos candidatos. Todavía no tienen horarios: son la
+    # estructura que eligen los algoritmos sobre el grafo de aeropuertos.
+    inicio = time.perf_counter()
+    resultado_rapida = GRAFO.dijkstra_min_tiempo(o, d)
+    tiempo_rapida = (time.perf_counter() - inicio) * 1000
 
-    # Paso 5: respuesta base. Es el camino rápido: dos algoritmos, ~4 ms.
+    inicio = time.perf_counter()
+    resultado_barata = GRAFO.dijkstra_min_costo(o, d)
+    tiempo_barata = (time.perf_counter() - inicio) * 1000
+
+    inicio = time.perf_counter()
+    resultado_escalas = GRAFO.bfs_min_escalas(o, d)
+    tiempo_escalas = (time.perf_counter() - inicio) * 1000
+
+    # La ruta de menor distancia no es una opción para el pasajero, pero sí un
+    # cuarto camino candidato: a veces un camino más largo en km gana porque
+    # tiene mejores horarios de conexión.
+    inicio = time.perf_counter()
+    resultado_distancia = GRAFO.dijkstra_min_distancia(o, d)
+    tiempo_distancia = (time.perf_counter() - inicio) * 1000
+
+    # Convertir esos caminos en boletos concretos (con hora y precio).
+    inicio = time.perf_counter()
+    itinerarios = recolectar(
+        [resultado_rapida, resultado_barata, resultado_escalas, resultado_distancia],
+        hora_min,
+    )
+    tiempo_itinerarios = (time.perf_counter() - inicio) * 1000
+
+    elegidos = destacados(itinerarios)
+
     respuesta = {
         "origen": _info_publica(o),
         "destino": _info_publica(d),
-        "bfs": _resultado_publico(resultado_bfs, tiempo_bfs),
-        "dijkstra": _resultado_publico(resultado_dijkstra, tiempo_dijkstra),
+        "hora_salida": hora,
+        "tiempo_itinerarios_ms": round(tiempo_itinerarios, 3),
+        "opciones": {
+            "rapida": _opcion_publica(elegidos["rapida"], tiempo_rapida, "tiempo"),
+            "barata": _opcion_publica(elegidos["barata"], tiempo_barata, "costo"),
+            "menos_escalas": _opcion_publica(
+                elegidos["menos_escalas"], tiempo_escalas, "escalas"
+            ),
+        },
+        "itinerarios": [_opcion_publica(i) for i in itinerarios[:MAX_ITINERARIOS]],
     }
 
-    # Paso 6: validación opcional con Bellman-Ford.
-    #
-    # ¿POR QUÉ ES OPCIONAL?
-    #   Bellman-Ford es O(V·E): medido, el endpoint tarda ~4 ms sin validar y
-    #   ~39 ms con validar, unas 10 veces más. Correrlo en cada búsqueda
-    #   multiplicaría el trabajo para hacer una comprobación que nadie pidió.
-    #   Solo se ejecuta cuando el cliente lo pide explícitamente con ?validar=true,
-    #   que es lo que hace el panel de validación de la web.
+    # Validación opcional: Bellman-Ford-tiempo debe coincidir con Dijkstra-tiempo.
     if validar:
-        inicio_bellman = time.perf_counter()
-        resultado_bellman = GRAFO.bellman_ford_min_distancia(o, d)
-        tiempo_bellman = (time.perf_counter() - inicio_bellman) * 1000
+        inicio = time.perf_counter()
+        resultado_bellman = GRAFO.bellman_ford_min_tiempo(o, d)
+        tiempo_bellman = (time.perf_counter() - inicio) * 1000
 
-        respuesta["bellman_ford"] = _resultado_publico(resultado_bellman, tiempo_bellman)
+        respuesta["bellman_ford"] = _resultado_publico(
+            resultado_bellman, tiempo_bellman
+        )
+        respuesta["referencia_distancia"] = _resultado_publico(
+            resultado_distancia, tiempo_distancia
+        )
         respuesta["comparacion"] = [
-            _entrada_comparacion(resultado_bfs, tiempo_bfs),
-            _entrada_comparacion(resultado_dijkstra, tiempo_dijkstra),
-            _entrada_comparacion(resultado_bellman, tiempo_bellman),
+            _entrada_comparacion(resultado_escalas, tiempo_escalas, "tramos"),
+            _entrada_comparacion(resultado_rapida, tiempo_rapida, "tiempo"),
+            _entrada_comparacion(resultado_bellman, tiempo_bellman, "tiempo"),
         ]
 
-    # Paso 7.
     return respuesta
 
 
