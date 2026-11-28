@@ -32,7 +32,7 @@ import heapq
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 # Radio medio de la Tierra en kilómetros. Lo necesita la fórmula de Haversine.
 RADIO_TIERRA_KM = 6371.0
@@ -356,6 +356,19 @@ class GrafoVuelos:
         indice = self._indice_de.get(iata)
         return 0 if indice is None else len(self._adyacencia[indice])
 
+    def aristas_de(self, iata: str) -> list[tuple[Arista, str]]:
+        """Devuelve los vuelos que salen de un aeropuerto, con el IATA destino.
+
+        Lo usa horarios.py para armar la malla de salidas sin tener que conocer
+        los indices internos del grafo.
+
+        COMPLEJIDAD: O(grado de salida del aeropuerto).
+        """
+        indice = self._indice_de.get(iata)
+        if indice is None:
+            return []
+        return [(arista, self._iata_de[arista.vecino]) for arista in self._adyacencia[indice]]
+
     # ------------------------------------------------------------------
     # 3.C) BFS: CAMINO CON MENOS ESCALAS
     # ------------------------------------------------------------------
@@ -458,16 +471,70 @@ class GrafoVuelos:
         COMPLEJIDAD: O((V + E) log V) tiempo, O(V) memoria.
         REQUISITO: pesos no negativos (Haversine siempre es >= 0).
         """
+        return self._dijkstra(origen, destino, self._peso_distancia, "Dijkstra")
+
+    # ------------------------------------------------------------------
+    # 3.D-1) PESOS: QUÉ MINIMIZA CADA CRITERIO
+    # ------------------------------------------------------------------
+    def _peso_distancia(self, u: int, arista: Arista) -> float:
+        """Peso de una arista cuando el criterio es la distancia (km).
+
+        Es el peso original del grafo: la distancia Haversine del tramo.
+        """
+        return arista.km
+
+    def _peso_tiempo(self, u: int, arista: Arista) -> float:
+        """Peso de una arista cuando el criterio es el tiempo (minutos).
+
+        POR QUÉ SUMA LOS 90 MIN DE CONEXIÓN:
+            El tiempo total de un viaje es Σ(vuelo + rodaje) + 90·(escalas).
+            Como escalas = tramos − 1, se cumple:
+
+                Σ(tramo + 90) − 90 = Σtramo + 90·(tramos − 1)
+
+            El −90 es la misma constante para todos los caminos, así que
+            minimizar Σ(tramo + 90) equivale a minimizar el tiempo mostrado.
+            Sin esos 90 dentro del peso, Dijkstra no vería el costo de
+            conectar y elegiría rutas con escalas de más.
+        """
+        return tiempo_tramo_min(arista.km) + TIEMPO_ESCALA_MIN
+
+    def _peso_costo(self, u: int, arista: Arista) -> float:
+        """Peso de una arista cuando el criterio es el costo (USD).
+
+        El costo no tiene costo de nodo: la tarifa de cada tramo ya incluye
+        su parte fija y la variable por kilómetro.
+        """
+        return costo_tramo_usd(
+            self._iata_de[u], self._iata_de[arista.vecino], arista.km
+        )
+
+    # ------------------------------------------------------------------
+    # 3.D-2) DIJKSTRA GENÉRICO (un algoritmo, tres criterios)
+    # ------------------------------------------------------------------
+    def _dijkstra(
+        self,
+        origen: str,
+        destino: str,
+        peso: Callable[[int, Arista], float],
+        nombre: str,
+    ) -> ResultadoRuta:
+        """Dijkstra sobre el peso que le pasen.
+
+        El algoritmo es SIEMPRE el mismo; lo único que cambia es `peso`.
+        Esa es la lección del proyecto: el grafo no cambia, cambia qué se
+        minimiza.
+        """
         # Paso 1.
         if origen not in self._indice_de or destino not in self._indice_de:
-            return ResultadoRuta("Dijkstra", encontrada=False)
+            return ResultadoRuta(nombre, encontrada=False)
 
         inicio = self._indice_de[origen]
         objetivo = self._indice_de[destino]
 
         # Paso 2.
         if inicio == objetivo:
-            return ResultadoRuta("Dijkstra", encontrada=True, camino=[origen], visitados=1)
+            return ResultadoRuta(nombre, encontrada=True, camino=[origen], visitados=1)
 
         # Paso 3 y 4.
         n = len(self._adyacencia)
@@ -491,12 +558,12 @@ class GrafoVuelos:
             # Paso 6c.
             visitados += 1
             if u == objetivo:
-                break   # salida temprana: ya tenemos la distancia mínima al destino
+                break   # salida temprana: ya tenemos el óptimo al destino
 
             # Paso 6d.
             for arista in self._adyacencia[u]:
                 v = arista.vecino
-                nueva_distancia = distancia_actual + arista.km
+                nueva_distancia = distancia_actual + peso(u, arista)
                 if nueva_distancia < distancia[v]:
                     distancia[v] = nueva_distancia
                     padre[v] = u
@@ -504,10 +571,31 @@ class GrafoVuelos:
 
         # Paso 7.
         if distancia[objetivo] == infinito:
-            return ResultadoRuta("Dijkstra", encontrada=False, visitados=visitados)
+            return ResultadoRuta(nombre, encontrada=False, visitados=visitados)
 
         # Paso 8.
-        return self._construir_resultado("Dijkstra", padre, inicio, objetivo, visitados)
+        return self._construir_resultado(nombre, padre, inicio, objetivo, visitados)
+
+    # ------------------------------------------------------------------
+    # 3.D-3) DIJKSTRA POR CRITERIO
+    # ------------------------------------------------------------------
+    def dijkstra_min_tiempo(self, origen: str, destino: str) -> ResultadoRuta:
+        """Dijkstra: camino con la menor duración total, escalas incluidas.
+
+        Es el criterio de una aerolínea real: al pasajero le importa llegar
+        antes, no contar paradas. Los 90 min de cada conexión van dentro del
+        peso, así que el algoritmo las castiga solo.
+
+        COMPLEJIDAD: O((V + E) log V), igual que cualquier Dijkstra.
+        """
+        return self._dijkstra(origen, destino, self._peso_tiempo, "Dijkstra")
+
+    def dijkstra_min_costo(self, origen: str, destino: str) -> ResultadoRuta:
+        """Dijkstra: camino con el menor costo total estimado en dólares.
+
+        COMPLEJIDAD: O((V + E) log V).
+        """
+        return self._dijkstra(origen, destino, self._peso_costo, "Dijkstra")
 
     # ------------------------------------------------------------------
     # 3.D-bis) BELLMAN-FORD: VALIDACIÓN DE DIJKSTRA
@@ -555,9 +643,25 @@ class GrafoVuelos:
         COMPLEJIDAD: O(V·E) en el peor caso; con terminación temprana suele
         cortar mucho antes. Memoria O(V).
         """
+        return self._bellman_ford(origen, destino, self._peso_distancia, "Bellman-Ford")
+
+    # ------------------------------------------------------------------
+    # 3.D-4) BELLMAN-FORD GENÉRICO
+    # ------------------------------------------------------------------
+    def _bellman_ford(
+        self,
+        origen: str,
+        destino: str,
+        peso: Callable[[int, Arista], float],
+        nombre: str,
+    ) -> ResultadoRuta:
+        """Bellman-Ford sobre el peso que le pasen.
+
+        Misma idea que `_dijkstra`: un algoritmo, cualquier peso no negativo.
+        """
         # Paso 1.
         if origen not in self._indice_de or destino not in self._indice_de:
-            return ResultadoRuta("Bellman-Ford", encontrada=False)
+            return ResultadoRuta(nombre, encontrada=False)
 
         inicio = self._indice_de[origen]
         objetivo = self._indice_de[destino]
@@ -565,7 +669,7 @@ class GrafoVuelos:
         # Paso 2.
         if inicio == objetivo:
             return ResultadoRuta(
-                "Bellman-Ford", encontrada=True, camino=[origen], visitados=1, pasadas=0
+                nombre, encontrada=True, camino=[origen], visitados=1, pasadas=0
             )
 
         n = len(self._adyacencia)
@@ -589,7 +693,7 @@ class GrafoVuelos:
                     continue   # todavía no se llegó a u, no hay nada que propagar
 
                 for arista in self._adyacencia[u]:
-                    nueva = distancia[u] + arista.km
+                    nueva = distancia[u] + peso(u, arista)
                     if nueva < distancia[arista.vecino]:
                         distancia[arista.vecino] = nueva
                         padre[arista.vecino] = u
@@ -603,13 +707,24 @@ class GrafoVuelos:
         # Paso 5.
         if distancia[objetivo] == infinito:
             return ResultadoRuta(
-                "Bellman-Ford", encontrada=False, visitados=visitados, pasadas=pasadas
+                nombre, encontrada=False, visitados=visitados, pasadas=pasadas
             )
 
         # Paso 6.
         return self._construir_resultado(
-            "Bellman-Ford", padre, inicio, objetivo, visitados, pasadas
+            nombre, padre, inicio, objetivo, visitados, pasadas
         )
+
+    def bellman_ford_min_tiempo(self, origen: str, destino: str) -> ResultadoRuta:
+        """Bellman-Ford: menor tiempo, con el MISMO peso que Dijkstra-tiempo.
+
+        ¿Por qué repetir el algoritmo con otro peso? Porque el panel de
+        validación compara dos implementaciones del mismo óptimo. Si con el
+        mismo peso no coinciden, hay un bug en alguna de las dos.
+
+        COMPLEJIDAD: O(V·E) con terminación temprana.
+        """
+        return self._bellman_ford(origen, destino, self._peso_tiempo, "Bellman-Ford")
 
     # ------------------------------------------------------------------
     # 3.E) FUNCIONES INTERNAS (las usan BFS, Dijkstra y Bellman-Ford)
