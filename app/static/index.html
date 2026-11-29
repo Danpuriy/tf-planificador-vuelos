@@ -6,7 +6,7 @@
 <title>Planificador de Vuelos · AeroRutas</title>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-<link rel="stylesheet" href="/static/styles.css?v=13" />
+<link rel="stylesheet" href="/static/styles.css?v=14" />
 </head>
 <body>
 
@@ -40,10 +40,17 @@
 
   <div class="tarjeta-busqueda">
 
-    <!-- Tipo de viaje -->
-    <div class="tipos-viaje" id="tipos-viaje">
-      <button class="tipo" data-tipo="ida-vuelta">Ida y vuelta</button>
-      <button class="tipo activo" data-tipo="solo-ida">Solo ida</button>
+    <!-- Tipo de viaje y hora de salida -->
+    <div class="barra-superior">
+      <div class="tipos-viaje" id="tipos-viaje">
+        <button class="tipo" data-tipo="ida-vuelta">Ida y vuelta</button>
+        <button class="tipo activo" data-tipo="solo-ida">Solo ida</button>
+      </div>
+
+      <label class="campo-hora" for="hora">
+        <span>Salida desde</span>
+        <select id="hora" aria-label="Hora mínima de salida"></select>
+      </label>
     </div>
 
     <!-- Campos -->
@@ -197,6 +204,8 @@
       <span id="res-fecha">—</span>
       <span class="sep">·</span>
       <span id="res-pasajeros">1 adulto · Economía</span>
+      <span class="sep">·</span>
+      <span id="res-hora">Salida desde 08:00</span>
     </div>
 
     <div class="resumen-total" id="res-total" hidden></div>
@@ -286,6 +295,6 @@
 
 <!-- ============================ LEAFLET ============================ -->
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=13"></script>
+<script src="/static/app.js?v=14"></script>
 </body>
 </html>
