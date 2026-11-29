@@ -187,15 +187,34 @@ function pintarAeropuertos() {
   document.getElementById("res-destino").textContent = destino ? destino.iata : "—";
 }
 
+function pintarHoras() {
+  // El select se llena en JS para no repetir 24 <option> en el HTML.
+  // La malla horaria genera salidas a cualquier minuto; el control pide la
+  // hora en punto desde la que se busca, y el backend filtra por salida_min.
+  const select = document.getElementById("hora");
+  if (!select) return;
+
+  for (let h = 0; h < 24; h++) {
+    const valor = `${String(h).padStart(2, "0")}:00`;
+    const opcion = document.createElement("option");
+    opcion.value = valor;
+    opcion.textContent = valor;
+    select.appendChild(opcion);
+  }
+
+  select.value = "08:00";
+}
+
 /* -------------------- 3. BÚSQUEDA -------------------- */
 
 function mostrarMensaje(texto) {
   document.getElementById("mensaje").textContent = texto || "";
 }
 
-async function pedirRuta(iataOrigen, iataDestino) {
+async function pedirRuta(iataOrigen, iataDestino, hora) {
   const respuesta = await fetch(
-    `/api/ruta?origen=${encodeURIComponent(iataOrigen)}&destino=${encodeURIComponent(iataDestino)}`
+    `/api/ruta?origen=${encodeURIComponent(iataOrigen)}&destino=${encodeURIComponent(iataDestino)}` +
+      `&hora=${encodeURIComponent(hora)}`
   );
   const datos = await respuesta.json();
 
@@ -210,6 +229,7 @@ async function buscar() {
   const boton = document.getElementById("buscar");
   const iataOrigen = document.getElementById("origen").value.trim().toUpperCase();
   const iataDestino = document.getElementById("destino").value.trim().toUpperCase();
+  const hora = document.getElementById("hora").value || "08:00";
 
   mostrarMensaje("");
 
@@ -220,16 +240,17 @@ async function buscar() {
 
   boton.disabled = true;
   boton.textContent = "Buscando...";
+  document.getElementById("res-hora").textContent = `Salida desde ${hora}`;
 
   try {
-    const ida = await pedirRuta(iataOrigen, iataDestino);
+    const ida = await pedirRuta(iataOrigen, iataDestino, hora);
     const nuevos = [{ etiqueta: "Ida", datos: ida }];
 
     // "Ida y vuelta" es la misma búsqueda con los aeropuertos invertidos.
     // El grafo es dirigido, así que la vuelta no es espejo de la ida: se
     // calcula de verdad y puede dar un camino distinto.
     if (tipoViaje === "ida-vuelta") {
-      const vuelta = await pedirRuta(iataDestino, iataOrigen);
+      const vuelta = await pedirRuta(iataDestino, iataOrigen, hora);
       nuevos.push({ etiqueta: "Vuelta", datos: vuelta });
     }
 
@@ -1253,4 +1274,5 @@ function pintarFechas() {
 
 pintarFechas();
 pintarAeropuertos();
+pintarHoras();
 pintarPasajeros();

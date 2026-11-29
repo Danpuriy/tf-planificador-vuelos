@@ -168,6 +168,52 @@ button { font-family: inherit; }
   margin-bottom: 16px;
 }
 
+/* Fila superior del buscador: tipo de viaje a la izquierda, hora a la derecha. */
+.barra-superior {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+
+.barra-superior .tipos-viaje { margin-bottom: 0; }
+
+.campo-hora {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--borde);
+  border-radius: 11px;
+  padding: 6px 8px 6px 12px;
+  background: var(--blanco);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--suave);
+  cursor: pointer;
+  transition: border-color .15s;
+}
+
+.campo-hora:hover,
+.campo-hora:focus-within { border-color: var(--azul); }
+
+.campo-hora select {
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--tinta);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  outline: none;
+}
+
 .tipo {
   border: 0;
   background: transparent;

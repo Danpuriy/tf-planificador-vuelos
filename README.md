@@ -144,7 +144,9 @@ Bellman-Ford devuelven la mínima distancia.
 | `GET /api/ruta?origen=LIM&destino=BSB&hora=08:00&validar=true` | Agrega Bellman-Ford y la tabla de comparación |
 
 `hora` es opcional (por defecto `08:00`) y fija desde cuándo se puede tomar el
-primer vuelo. La respuesta trae:
+primer vuelo. La portada expone un selector **"Salida desde"** que manda ese
+parámetro; las salidas anteriores a esa hora aparecen al día siguiente, marcadas
+con `+1`. La respuesta trae:
 
 - `opciones.rapida` / `.barata` / `.menos_escalas`: el mejor itinerario de cada
   criterio, con `salida`, `llegada`, `espera_total_min`, `costo_total_usd`,

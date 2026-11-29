@@ -115,6 +115,43 @@ def test_lista_de_boletos_tiene_varios_vuelos(page):
     expect(primer_boleto.locator(".boleto-precio")).to_contain_text("$")
 
 
+def test_boletos_salen_ordenados_por_hora(page):
+    buscar(page, "LIM", "BSB")
+
+    horas = page.locator("#lista-itinerarios .boleto .boleto-horas").all_inner_texts()
+    assert len(horas) >= 2
+
+    salidas = []
+    for texto in horas:
+        salida = texto.split("→")[0]
+        hh, mm = salida.strip()[:5].split(":")
+        # "+1" marca el día siguiente: sin el ajuste, 04:49 parecería anterior.
+        dia = 1 if "+1" in salida else 0
+        salidas.append(dia * 24 * 60 + int(hh) * 60 + int(mm))
+
+    assert salidas == sorted(salidas)
+
+
+def test_hora_de_salida_filtra_los_boletos(page):
+    """Elegir "salida desde" no puede devolver vuelos que ya salieron."""
+    buscar(page, "LIM", "BSB")
+
+    page.click("#boton-modificar")
+    page.select_option("#hora", "20:00")
+    buscar(page, "LIM", "BSB")
+
+    expect(page.locator("#res-hora")).to_have_text("Salida desde 20:00")
+
+    horas = page.locator("#lista-itinerarios .boleto .boleto-horas").all_inner_texts()
+    assert horas
+
+    for texto in horas:
+        salida = texto.split("→")[0]
+        hh, mm = salida.strip()[:5].split(":")
+        if "+1" not in salida:
+            assert (int(hh), int(mm)) >= (20, 0), f"boleto antes de las 20:00: {salida}"
+
+
 def test_boleto_de_la_lista_abre_el_boarding_pass(page):
     buscar(page, "LIM", "BSB")
 
