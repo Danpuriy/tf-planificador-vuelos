@@ -430,10 +430,10 @@ function claseBadge(aerolinea) {
 }
 
 /**
- * Horarios de referencia. El dataset de OpenFlights NO trae itinerarios, así
- * que la hora de salida es una convención: el primer tramo sale 08:35 y cada
- * escala consume los 90 minutos del modelo de tiempo. Se rotula como
- * "horario de referencia" para no presentarlo como un dato real.
+ * Horarios. El backend manda los minutos reales de cada tramo (malla horaria
+ * determinista sobre el grafo de OpenFlights). Estas constantes son el
+ * respaldo para cuando los tramos no traen `salida_min`/`llegada_min`:
+ * se reconstruye una salida 08:35 y 90 minutos por escala.
  */
 const SALIDA_BASE_MIN = 8 * 60 + 35;
 const TIEMPO_ESCALA_MIN = 90;
