@@ -246,6 +246,7 @@ async function buscar() {
     pintarSelectorTramos();
 
     renderizarVuelos();
+    renderizarItinerarios();
     renderizarComparacion();
     renderizarValidacion();
 
@@ -280,8 +281,8 @@ function pintarSelectorTramos() {
   contenedor.innerHTML = legs
     .map((leg, indice) => {
       const activo = indice === legActivo ? " activo" : "";
-      const dijkstra = leg.datos.dijkstra;
-      const ruta = dijkstra && dijkstra.encontrada ? dijkstra.camino.join(" → ") : "sin ruta";
+      const rapida = leg.datos.opciones && leg.datos.opciones.rapida;
+      const ruta = rapida && rapida.encontrada ? rapida.camino.join(" → ") : "sin ruta";
       return `<button class="tramo${activo}" data-tramo="${indice}">
         <span class="tramo-etiqueta">${leg.etiqueta}</span>
         <span class="tramo-ruta">${ruta}</span>
@@ -307,6 +308,7 @@ function cambiarTramo(indice) {
 
   pintarSelectorTramos();
   renderizarVuelos();
+  renderizarItinerarios();
   renderizarComparacion();
   renderizarValidacion();
   dibujarTodo();
@@ -329,14 +331,14 @@ function pintarTotales() {
   let completa = true;
 
   legs.forEach(({ datos }) => {
-    const dijkstra = datos.dijkstra;
-    if (!dijkstra || !dijkstra.encontrada) {
+    const ruta = datos.opciones && datos.opciones.rapida;
+    if (!ruta || !ruta.encontrada) {
       completa = false;
       return;
     }
-    km += dijkstra.distancia_total_km;
-    minutos += dijkstra.tiempo_total_min;
-    usd += dijkstra.costo_total_usd;
+    km += ruta.distancia_total_km;
+    minutos += ruta.tiempo_total_min;
+    usd += ruta.costo_total_usd;
   });
 
   contenedor.hidden = false;
@@ -448,6 +450,15 @@ function minutosAHora(minutos) {
 }
 
 function calcularHorarios(tramos) {
+  // El backend manda los minutos reales de salida y llegada de cada tramo.
+  // Si no vinieran (datos viejos), se reconstruyen a partir de la duración.
+  if (tramos.every((t) => typeof t.salida_min === "number")) {
+    return tramos.map((t) => ({
+      sale: minutosAHora(t.salida_min),
+      llega: minutosAHora(t.llegada_min),
+    }));
+  }
+
   const horarios = [];
   let cursor = SALIDA_BASE_MIN;
 
@@ -489,7 +500,7 @@ function diagramaHTML(camino, duracionMin, escalas, relleno) {
     </div>`;
 }
 
-function tarjetaHTML(resultado, clave, etiqueta, clasesEtiqueta) {
+function tarjetaHTML(resultado, clave, etiqueta, clasesEtiqueta, tradeoff) {
   const camino = resultado.camino;
   const tramos = resultado.detalle_tramos || [];
   const primero = tramos[0] || {};
@@ -505,7 +516,7 @@ function tarjetaHTML(resultado, clave, etiqueta, clasesEtiqueta) {
     llegada.dia > 0 ? `${llegada.hora}<small class="dia-siguiente">+${llegada.dia} día</small>` : llegada.hora;
 
   const nombre = nombreCorto(primero.aerolinea);
-  const esPrincipal = clave === "dijkstra";
+  const esPrincipal = clave === "rapida";
 
   return `<article class="vuelo${esPrincipal ? " principal" : ""} tarjeta ${clave}" data-ruta="${clave}">
     <div class="vuelo-cabecera">
@@ -534,11 +545,12 @@ function tarjetaHTML(resultado, clave, etiqueta, clasesEtiqueta) {
     </div>
 
     <div class="ruta-texto">${camino.join(" → ")}</div>
+    ${tradeoff ? `<div class="tradeoff">${tradeoff}</div>` : ""}
 
     <div class="vuelo-pie">
       <div class="detalle">
         <strong>${formatearKm(resultado.distancia_total_km)} km</strong><br>
-        ${resultado.algoritmo} · ${resultado.visitados.toLocaleString("es-PE")} visitados · ${resultado.tiempo_ms} ms
+        ${resultado.algoritmo} · ${(resultado.visitados || 0).toLocaleString("es-PE")} visitados · ${resultado.tiempo_ms || 0} ms
       </div>
       <div class="precio">
         <span class="monto">${formatearPrecio(precioConPasajeros(resultado.costo_total_usd))}</span>
@@ -549,122 +561,90 @@ function tarjetaHTML(resultado, clave, etiqueta, clasesEtiqueta) {
   </article>`;
 }
 
-let ordenActual = "mejor";
+const ORDEN_OPCIONES = ["rapida", "barata", "menos_escalas"];
 
-function ordenar(resultados) {
-  const copia = [...resultados];
-
-  if (ordenActual === "barato") {
-    copia.sort((a, b) => a.costo_total_usd - b.costo_total_usd);
-  } else if (ordenActual === "rapido") {
-    copia.sort((a, b) => a.tiempo_total_min - b.tiempo_total_min);
-  } else if (ordenActual === "escalas") {
-    copia.sort((a, b) => a.escalas - b.escalas || a.distancia_total_km - b.distancia_total_km);
-  } else {
-    // "Mejor": Dijkstra primero, que es la ruta recomendada.
-    copia.sort((a, b) => a.distancia_total_km - b.distancia_total_km);
-  }
-
-  return copia;
-}
-
-/**
- * Etiqueta honesta para la tarjeta de BFS.
- *
- * BFS garantiza la menor cantidad de escalas, pero eso no siempre significa
- * que gane: cuando hay un vuelo directo, Dijkstra también lo encuentra y
- * empatan. Afirmar "Menos escalas" siempre sería mentirle al usuario.
- */
-function etiquetaBfs(bfs, dijkstra) {
-  if (!dijkstra.encontrada) return "Única ruta";
-  if (bfs.escalas < dijkstra.escalas) return "Menos escalas";
-  if (bfs.escalas > dijkstra.escalas) return "Ruta alternativa";
-  return "Mismas escalas";
-}
-
-/** Explica qué criterio se está aplicando y por qué el orden cambió (o no). */
-const CRITERIOS = {
-  mejor: { nombre: "distancia", valor: (r) => `${formatearKm(r.distancia_total_km)} km` },
-  barato: { nombre: "precio", valor: (r) => formatearPrecio(precioConPasajeros(r.costo_total_usd)) },
-  rapido: { nombre: "duración", valor: (r) => formatearDuracion(r.tiempo_total_min) },
-  escalas: { nombre: "escalas", valor: (r) => `${r.escalas} ${plural(r.escalas, "escala", "escalas")}` },
+const ETIQUETAS_OPCION = {
+  rapida: { texto: "Más rápida", clase: "azul" },
+  barata: { texto: "Más barata", clase: "verde" },
+  menos_escalas: { texto: "Menos escalas", clase: "ambar" },
 };
 
-function pintarNotaOrden() {
-  const nota = document.getElementById("nota-orden");
-  if (!nota) return;
+/**
+ * Frase de trade-off, como la que muestra una agencia real.
+ *
+ * Compara cada opción contra la más rápida, que es la referencia. Si son la
+ * misma ruta, lo dice en vez de inventar una diferencia.
+ */
+function textoTradeoff(clave, opciones) {
+  const rapida = opciones.rapida;
+  const actual = opciones[clave];
 
-  const rutas = [datosActuales.dijkstra, datosActuales.bfs].filter((r) => r.encontrada);
+  if (!rapida || !rapida.encontrada || !actual || !actual.encontrada) return "";
 
-  if (rutas.length < 2) {
-    nota.hidden = true;
-    nota.textContent = "";
-    return;
+  if (clave === "rapida") {
+    const barata = opciones.barata;
+    if (!barata || !barata.encontrada) return "";
+    const diferencia = actual.costo_total_usd - barata.costo_total_usd;
+    if (Math.abs(diferencia) < 0.5) return "También es la más barata.";
+    return `Cuesta ${formatearPrecio(precioConPasajeros(diferencia))} más que la más barata.`;
   }
 
-  const criterio = CRITERIOS[ordenActual] || CRITERIOS.mejor;
-  const [primera, segunda] = ordenar(rutas);
-  const valorPrimera = criterio.valor(primera);
-  const valorSegunda = criterio.valor(segunda);
+  const diferenciaMin = actual.tiempo_total_min - rapida.tiempo_total_min;
+  const diferenciaUsd = actual.costo_total_usd - rapida.costo_total_usd;
+  const partes = [];
 
-  nota.hidden = false;
-
-  if (valorPrimera === valorSegunda) {
-    nota.textContent = `Ambas rutas empatan en ${criterio.nombre} (${valorPrimera}).`;
-  } else {
-    nota.textContent =
-      `${criterio.nombre}: ${primera.algoritmo} ${valorPrimera} · ${segunda.algoritmo} ${valorSegunda}`;
+  if (diferenciaMin > 0.5) partes.push(`tarda ${formatearDuracion(diferenciaMin)} más`);
+  if (diferenciaUsd > 0.5) {
+    partes.push(`cuesta ${formatearPrecio(precioConPasajeros(diferenciaUsd))} más`);
+  } else if (diferenciaUsd < -0.5) {
+    partes.push(`ahorra ${formatearPrecio(precioConPasajeros(-diferenciaUsd))}`);
   }
+
+  if (!partes.length) return "Misma ruta que la más rápida.";
+  return `Vs. la más rápida: ${partes.join(" y ")}.`;
 }
 
 function renderizarVuelos() {
   const contenedor = document.getElementById("lista-vuelos");
-  const rutas = [datosActuales.dijkstra, datosActuales.bfs].filter((r) => r.encontrada);
-  const opciones = document.getElementById("res-opciones");
+  const opciones = datosActuales.opciones;
+  const claves = ORDEN_OPCIONES.filter((k) => opciones[k] && opciones[k].encontrada);
+  const contador = document.getElementById("res-opciones");
 
-  if (opciones) {
-    opciones.textContent = rutas.length
-      ? `${rutas.length} ${plural(rutas.length, "opción encontrada", "opciones encontradas")}`
+  if (contador) {
+    contador.textContent = claves.length
+      ? `${claves.length} ${plural(claves.length, "opción encontrada", "opciones encontradas")}`
       : "sin rutas";
   }
 
-  if (!rutas.length) {
+  if (!claves.length) {
     contenedor.innerHTML = `<div class="comparacion">No hay ninguna ruta entre esos dos aeropuertos.</div>`;
-    pintarNotaOrden();
     return;
   }
 
-  contenedor.innerHTML = ordenar(rutas)
-    .map((r) => {
-      const esDijkstra = r.algoritmo === "Dijkstra";
-      return tarjetaHTML(
-        r,
-        esDijkstra ? "dijkstra" : "bfs",
-        esDijkstra ? "Mejor opción" : etiquetaBfs(datosActuales.bfs, datosActuales.dijkstra),
-        esDijkstra ? "azul" : "ambar"
-      );
-    })
+  contenedor.innerHTML = claves
+    .map((clave) =>
+      tarjetaHTML(
+        opciones[clave],
+        clave,
+        ETIQUETAS_OPCION[clave].texto,
+        ETIQUETAS_OPCION[clave].clase,
+        textoTradeoff(clave, opciones)
+      )
+    )
     .join("");
 
-  pintarNotaOrden();
-
-  // Resaltar la ruta de la tarjeta sobre la que está el cursor.
+  // Resaltar sobre el mapa la ruta de la tarjeta bajo el cursor.
   contenedor.querySelectorAll(".vuelo").forEach((tarjeta) => {
     const clave = tarjeta.dataset.ruta;
 
     tarjeta.addEventListener("mouseenter", () => {
       tarjeta.classList.add("resaltado");
       resaltar(clave, true);
-      resaltar(clave === "bfs" ? "dijkstra" : "bfs", false);
     });
 
     tarjeta.addEventListener("mouseleave", () => {
       tarjeta.classList.remove("resaltado");
-      if (visiblesBfs) {
-        visiblesBfs.concat(visiblesDijkstra).forEach((l) =>
-          l.setStyle({ weight: 4, opacity: 0.92 })
-        );
-      }
+      resaltar(null, false);
     });
   });
 
@@ -679,58 +659,96 @@ function renderizarVuelos() {
 
 /* -------------------- 5. COMPARACIÓN Y VALIDACIÓN -------------------- */
 
-function renderizarComparacion() {
-  const contenedor = document.getElementById("panel-comparacion");
-  const { bfs, dijkstra } = datosActuales;
+function renderizarItinerarios() {
+  const contenedor = document.getElementById("lista-itinerarios");
+  if (!contenedor) return;
 
-  if (!bfs.encontrada || !dijkstra.encontrada) {
+  const todos = datosActuales.itinerarios || [];
+  if (!todos.length) {
     contenedor.innerHTML = "";
     return;
   }
 
-  const diferenciaKm = Math.abs(bfs.distancia_total_km - dijkstra.distancia_total_km);
-  const diferenciaEscalas = bfs.escalas - dijkstra.escalas;
+  const visibles = todos.slice(0, 12);
+
+  contenedor.innerHTML = `
+    <div class="boleto-cabecera">
+      <h3>Todos los vuelos del día</h3>
+      <span>${visibles.length} de ${todos.length}</span>
+    </div>
+    <div class="boleto-lista">
+      ${visibles
+        .map((it, indice) => {
+          const escalasTexto =
+            it.escalas === 0
+              ? "directo"
+              : `${it.escalas} ${plural(it.escalas, "escala", "escalas")} · ${Math.round(
+                  it.espera_total_min
+                )} min de espera`;
+
+          return `<button class="boleto" data-boleto="${indice}">
+            <span class="boleto-horas">${it.salida}<i>→</i>${it.llegada}</span>
+            <span class="boleto-ruta">${it.camino.join(" · ")}</span>
+            <span class="boleto-detalle">${formatearDuracion(it.tiempo_total_min)} · ${escalasTexto}</span>
+            <span class="boleto-precio">${formatearPrecio(precioConPasajeros(it.costo_total_usd))}</span>
+          </button>`;
+        })
+        .join("")}
+    </div>`;
+
+  contenedor.querySelectorAll("[data-boleto]").forEach((boton) => {
+    boton.addEventListener("click", () =>
+      abrirBoardingPassDe(visibles[Number(boton.dataset.boleto)])
+    );
+  });
+}
+
+function renderizarComparacion() {
+  const contenedor = document.getElementById("panel-comparacion");
+  const opciones = datosActuales.opciones;
+  const rutas = ORDEN_OPCIONES.map((k) => opciones[k]).filter((r) => r && r.encontrada);
+
+  if (rutas.length < 2) {
+    contenedor.innerHTML = "";
+    return;
+  }
+
+  const caminos = new Set(rutas.map((r) => r.camino.join(">")));
   let texto;
 
-  if (bfs.escalas === dijkstra.escalas) {
-    if (diferenciaKm < 0.01) {
-      texto = `Las dos rutas son <strong>idénticas</strong>: ${bfs.escalas} ${plural(
-        bfs.escalas,
-        "escala",
-        "escalas"
-      )} y la misma distancia.`;
-    } else {
-      texto =
-        `<strong>Empate en escalas.</strong> Las dos rutas tienen ${bfs.escalas} ${plural(
-          bfs.escalas,
+  if (caminos.size === 1) {
+    texto =
+      "Las tres opciones son <strong>la misma ruta</strong>: no hay trade-off " +
+      "entre tiempo, costo y escalas para este par de aeropuertos.";
+  } else {
+    const rapida = opciones.rapida;
+    const barata = opciones.barata;
+    const escalas = opciones.menos_escalas;
+    const partes = [];
+
+    if (barata.encontrada && barata.camino.join(">") !== rapida.camino.join(">")) {
+      partes.push(
+        `la más barata tarda <strong>${formatearDuracion(
+          barata.tiempo_total_min - rapida.tiempo_total_min
+        )}</strong> más`
+      );
+    }
+
+    if (escalas.encontrada && escalas.camino.join(">") !== rapida.camino.join(">")) {
+      partes.push(
+        `la de menos escalas usa <strong>${escalas.escalas} ${plural(
+          escalas.escalas,
           "escala",
           "escalas"
-        )}, pero BFS elige la primera que encuentra: <strong>${bfs.camino.join(
-          " → "
-        )}</strong>, con ${formatearKm(bfs.distancia_total_km)} km. ` +
-        `Dijkstra minimiza distancia y llega a <strong>${dijkstra.camino.join(
-          " → "
-        )}</strong> con ${formatearKm(dijkstra.distancia_total_km)} km — <strong>${formatearKm(
-          diferenciaKm
-        )} km menos</strong>. ` +
-        `BFS no mira kilómetros, solo cantidad de tramos.`;
+        )}</strong> y tarda <strong>${formatearDuracion(
+          escalas.tiempo_total_min - rapida.tiempo_total_min
+        )}</strong> más`
+      );
     }
-  } else if (diferenciaEscalas < 0) {
-    texto =
-      `BFS usa <strong>${-diferenciaEscalas} ${plural(
-        -diferenciaEscalas,
-        "escala",
-        "escalas"
-      )} menos</strong> que Dijkstra, ` +
-      `pero Dijkstra recorre <strong>${formatearKm(diferenciaKm)} km menos</strong>.`;
-  } else {
-    texto =
-      `Dijkstra usa <strong>${diferenciaEscalas} ${plural(
-        diferenciaEscalas,
-        "escala",
-        "escalas"
-      )} menos</strong> que BFS ` +
-      `y además recorre <strong>${formatearKm(diferenciaKm)} km menos</strong>.`;
+
+    texto = partes.length
+      ? `Tres criterios, tres respuestas posibles: ${partes.join("; ")}.`
+      : "Las tres opciones llegan a la misma ruta.";
   }
 
   contenedor.innerHTML = `<div class="comparacion">${texto}</div>`;
@@ -744,14 +762,28 @@ function renderizarValidacion() {
         <h3>Tres algoritmos, un solo grafo</h3>
       </div>
       <p>
-        Bellman-Ford recorre el mismo grafo que Dijkstra y tiene que encontrar la misma
-        ruta. No compite con Dijkstra: corrobora que la elección es correcta cuando los
-        pesos no son negativos. Es O(V·E), así que se ejecuta solo cuando lo pedís.
+        Bellman-Ford corre con el mismo peso de tiempo que Dijkstra y tiene que
+        encontrar la misma ruta. No compite: corrobora que la elección es correcta
+        cuando los pesos no son negativos. Es O(V·E), así que se ejecuta solo
+        cuando lo pedís.
       </p>
       <button class="boton-validar" id="boton-validar">Ejecutar validación</button>
     </div>`;
 
   document.getElementById("boton-validar").addEventListener("click", ejecutarValidacion);
+}
+
+function filaHTML(fila, color, etiqueta, criterio) {
+  return `<tr>
+    <td><span class="punto ${color}"></span>${etiqueta}
+      <span class="ruta-mini">${fila.camino.join(" → ")}</span>
+      <span class="ruta-mini">(${criterio})</span>
+    </td>
+    <td>${formatearDuracion(fila.tiempo_total_min)}</td>
+    <td>${formatearPrecio(precioConPasajeros(fila.costo_total_usd))}</td>
+    <td>${textoTrabajo(fila)}</td>
+    <td>${fila.tiempo_ms}</td>
+  </tr>`;
 }
 
 async function ejecutarValidacion() {
@@ -781,39 +813,41 @@ async function ejecutarValidacion() {
     //   camino y la distancia. Con pesos no negativos los dos tienen que
     //   coincidir; si no coinciden, hay un bug y la UI tiene que decirlo.
     const comparables = datos.comparacion.every((fila) => fila.encontrada);
-    const { dijkstra, bellman_ford: bellman } = datos;
+    const dijkstraTiempo = datos.comparacion.find((fila) => fila.algoritmo === "Dijkstra");
+    const bellman = datos.bellman_ford;
     const coinciden =
       comparables &&
-      bellman.camino.join(">") === dijkstra.camino.join(">") &&
-      Math.abs(bellman.distancia_total_km - dijkstra.distancia_total_km) < 0.01;
+      Boolean(dijkstraTiempo) &&
+      bellman.camino.join(">") === dijkstraTiempo.camino.join(">") &&
+      Math.abs(bellman.tiempo_total_min - dijkstraTiempo.tiempo_total_min) < 0.01;
 
     let veredicto;
     if (!comparables) {
       veredicto = "No hay ruta entre esos dos aeropuertos, así que no hay nada que validar.";
     } else if (coinciden) {
       veredicto =
-        "Bellman-Ford encontró la misma ruta y la misma distancia que Dijkstra. " +
+        "Bellman-Ford encontró la misma ruta y el mismo tiempo total que Dijkstra. " +
         "Hizo muchas más relajaciones y necesitó varias pasadas: es el precio de ser O(V·E).";
     } else {
       veredicto =
-        "Bellman-Ford y Dijkstra NO coinciden. Con pesos no negativos los dos deben " +
-        "dar la misma ruta: esto sería un error de implementación, no una diferencia de criterio.";
+        "Bellman-Ford y Dijkstra NO coinciden. Con el mismo peso y sin pesos negativos " +
+        "deben dar la misma ruta: esto sería un error de implementación, no una diferencia de criterio.";
     }
 
     const filas = datos.comparacion
       .map((fila) => {
         const color =
           fila.algoritmo === "BFS" ? "ambar" : fila.algoritmo === "Dijkstra" ? "azul" : "violeta";
-        return `<tr>
-          <td><span class="punto ${color}"></span>${fila.algoritmo}
-            <span class="ruta-mini">${fila.camino.join(" → ")}</span>
-          </td>
-          <td>${formatearKm(fila.distancia_total_km)}</td>
-          <td>${textoTrabajo(fila)}</td>
-          <td>${fila.tiempo_ms}</td>
-        </tr>`;
+        return filaHTML(fila, color, fila.algoritmo, fila.criterio);
       })
       .join("");
+
+    // Referencia técnica: la ruta de menor distancia. No es una opción para
+    // el pasajero; sirve para probar que "más corta" no es "más rápida".
+    const referencia = datos.referencia_distancia;
+    const filaReferencia = referencia
+      ? filaHTML(referencia, "gris", "Dijkstra", "distancia")
+      : "";
 
     document.getElementById("panel-validacion").innerHTML = `
       <div class="validacion">
@@ -829,12 +863,13 @@ async function ejecutarValidacion() {
           <thead>
             <tr>
               <th>Algoritmo</th>
-              <th>km</th>
+              <th>tiempo</th>
+              <th>costo</th>
               <th>Trabajo</th>
               <th>ms</th>
             </tr>
           </thead>
-          <tbody>${filas}</tbody>
+          <tbody>${filas}${filaReferencia}</tbody>
         </table>
       </div>`;
   } catch (error) {
@@ -848,8 +883,7 @@ async function ejecutarValidacion() {
 
 let mapa = null;
 let capa = null;
-let visiblesBfs = [];
-let visiblesDijkstra = [];
+let visiblesPorClave = { rapida: [], barata: [], menos_escalas: [] };
 let zonasHover = [];
 
 function granCirculo(lat1, lon1, lat2, lon2, pasos = 64) {
@@ -958,8 +992,10 @@ function dibujarRuta(resultado, color, trazo) {
 
 function dibujarMarcadores() {
   const unicos = new Map();
-  [datosActuales.dijkstra, datosActuales.bfs].forEach((r) => {
-    (r.puntos || []).forEach((p) => unicos.set(p.iata, p));
+  ORDEN_OPCIONES.forEach((clave) => {
+    const ruta = datosActuales.opciones[clave];
+    if (!ruta) return;
+    (ruta.puntos || []).forEach((p) => unicos.set(p.iata, p));
   });
 
   unicos.forEach((p) => {
@@ -988,8 +1024,12 @@ function dibujarTodo() {
   capa.clearLayers();
   zonasHover = [];
 
-  visiblesDijkstra = dibujarRuta(datosActuales.dijkstra, "#2563eb", null);
-  visiblesBfs = dibujarRuta(datosActuales.bfs, "#d97706", "8 6");
+  const opciones = datosActuales.opciones;
+  visiblesPorClave = {
+    rapida: dibujarRuta(opciones.rapida, "#2563eb", null),
+    barata: dibujarRuta(opciones.barata, "#059669", "9 6"),
+    menos_escalas: dibujarRuta(opciones.menos_escalas, "#d97706", "2 6"),
+  };
   dibujarMarcadores();
 
   mapa.invalidateSize();
@@ -1004,20 +1044,32 @@ function dibujarTodo() {
 }
 
 function resaltar(clave, activo) {
-  const grupo = clave === "bfs" ? visiblesBfs : visiblesDijkstra;
-  if (!grupo || !grupo.length) return;
-
-  grupo.forEach((l) => {
-    l.setStyle({ weight: activo ? 7 : 4, opacity: activo ? 1 : 0.55 });
-    if (activo) l.bringToFront();
+  Object.entries(visiblesPorClave).forEach(([k, grupo]) => {
+    const esClave = k === clave;
+    grupo.forEach((l) => {
+      l.setStyle({
+        weight: esClave && activo ? 7 : 4,
+        opacity: activo ? (esClave ? 1 : 0.25) : 0.92,
+      });
+      if (esClave && activo) l.bringToFront();
+    });
   });
 }
 
 /* -------------------- 7. BOARDING PASS -------------------- */
 
 function abrirBoardingPass(clave) {
-  const resultado = clave === "dijkstra" ? datosActuales.dijkstra : datosActuales.bfs;
-  if (!resultado.encontrada) return;
+  const resultado = datosActuales.opciones[clave];
+  if (!resultado || !resultado.encontrada) return;
+  pintarBoardingPass(resultado);
+}
+
+function abrirBoardingPassDe(resultado) {
+  if (!resultado) return;
+  pintarBoardingPass(resultado);
+}
+
+function pintarBoardingPass(resultado) {
 
   const tramos = resultado.detalle_tramos || [];
   const primero = tramos[0] || {};
@@ -1091,6 +1143,7 @@ function pintarPasajeros() {
   // Hay que refrescar las dos cosas: las tarjetas y el total de ida y vuelta.
   if (datosActuales) {
     renderizarVuelos();
+    renderizarItinerarios();
     pintarTotales();
   }
 }
@@ -1125,15 +1178,6 @@ document.getElementById("intercambiar").addEventListener("click", () => {
 
 document.getElementById("boton-modificar").addEventListener("click", () => {
   mostrarPantalla(pantallaInicio);
-});
-
-document.querySelectorAll(".orden button").forEach((boton, indice) => {
-  boton.addEventListener("click", () => {
-    document.querySelectorAll(".orden button").forEach((b) => b.classList.remove("activo"));
-    boton.classList.add("activo");
-    ordenActual = ["mejor", "barato", "rapido", "escalas"][indice] || "mejor";
-    if (datosActuales) renderizarVuelos();
-  });
 });
 
 document.querySelectorAll("[data-paso]").forEach((boton) => {

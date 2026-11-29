@@ -97,8 +97,7 @@ def test_ruta_lim_scl_normaliza_minusculas(cliente):
     assert datos["origen"]["iata"] == "LIM"
     assert datos["destino"]["iata"] == "SCL"
 
-    for clave in ("bfs", "dijkstra"):
-        res = datos[clave]
+    for res in datos["opciones"].values():
         assert res["encontrada"] is True
         assert res["camino"][0] == "LIM"
         assert res["camino"][-1] == "SCL"
@@ -107,13 +106,47 @@ def test_ruta_lim_scl_normaliza_minusculas(cliente):
         assert res["escalas"] == res["tramos"] - 1
 
 
-def test_ruta_lim_bsb_empate_de_escalas(cliente):
+def test_ruta_lim_bsb_devuelve_tres_opciones(cliente):
     r = cliente.get("/api/ruta", params={"origen": "LIM", "destino": "BSB"})
     assert r.status_code == 200
-    datos = r.json()
-    assert datos["bfs"]["escalas"] == 1
-    assert datos["dijkstra"]["escalas"] == 1
-    assert datos["dijkstra"]["distancia_total_km"] < datos["bfs"]["distancia_total_km"]
+    opciones = r.json()["opciones"]
+
+    assert set(opciones) == {"rapida", "barata", "menos_escalas"}
+    assert [opciones[k]["criterio"] for k in ("rapida", "barata", "menos_escalas")] == [
+        "tiempo",
+        "costo",
+        "escalas",
+    ]
+
+
+def test_opcion_rapida_es_la_de_menor_tiempo(cliente):
+    opciones = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB"}
+    ).json()["opciones"]
+
+    rapida = opciones["rapida"]["tiempo_total_min"]
+    for otra in opciones.values():
+        assert rapida <= otra["tiempo_total_min"] + 1e-6
+
+
+def test_opcion_barata_es_la_de_menor_costo(cliente):
+    opciones = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB"}
+    ).json()["opciones"]
+
+    barata = opciones["barata"]["costo_total_usd"]
+    for otra in opciones.values():
+        assert barata <= otra["costo_total_usd"] + 1e-6
+
+
+def test_opcion_menos_escalas_tiene_menos_tramos(cliente):
+    opciones = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB"}
+    ).json()["opciones"]
+
+    tramos = opciones["menos_escalas"]["tramos"]
+    for otra in opciones.values():
+        assert tramos <= otra["tramos"]
 
 
 def test_ruta_origen_inexistente_da_404(cliente):
@@ -159,8 +192,7 @@ def test_ruta_devuelve_tiempo_y_costo(cliente):
     assert r.status_code == 200
 
     datos = r.json()
-    for clave in ("bfs", "dijkstra", "bellman_ford"):
-        res = datos[clave]
+    for res in list(datos["opciones"].values()) + [datos["bellman_ford"]]:
         assert res["tiempo_total_min"] > 0
         assert res["costo_total_usd"] > 0
 
@@ -170,8 +202,8 @@ def test_ruta_devuelve_detalle_por_tramo(cliente):
     r = cliente.get("/api/ruta", params={"origen": "LIM", "destino": "BSB"})
     datos = r.json()
 
-    tramos = datos["dijkstra"]["detalle_tramos"]
-    assert len(tramos) == datos["dijkstra"]["tramos"]
+    tramos = datos["opciones"]["rapida"]["detalle_tramos"]
+    assert len(tramos) == datos["opciones"]["rapida"]["tramos"]
 
     for tramo in tramos:
         assert tramo["aerolinea"]
@@ -191,6 +223,7 @@ def test_ruta_incluye_comparacion_de_tres_algoritmos(cliente):
     comparacion = datos["comparacion"]
     assert len(comparacion) == 3
     assert [c["algoritmo"] for c in comparacion] == ["BFS", "Dijkstra", "Bellman-Ford"]
+    assert [c["criterio"] for c in comparacion] == ["tramos", "tiempo", "tiempo"]
 
     for entrada in comparacion:
         assert "visitados" in entrada
@@ -205,12 +238,28 @@ def test_dijkstra_y_bellman_ford_coinciden_en_la_api(cliente):
     )
     datos = r.json()
 
-    dij = datos["dijkstra"]
     bf = datos["bellman_ford"]
+    dijkstra_tiempo = next(
+        fila for fila in datos["comparacion"] if fila["algoritmo"] == "Dijkstra"
+    )
 
     assert bf["encontrada"] is True
-    assert bf["camino"] == dij["camino"]
-    assert bf["distancia_total_km"] == pytest.approx(dij["distancia_total_km"], abs=0.01)
+    assert bf["camino"] == dijkstra_tiempo["camino"]
+    assert bf["tiempo_total_min"] == pytest.approx(
+        dijkstra_tiempo["tiempo_total_min"], abs=0.01
+    )
+
+
+def test_validar_agrega_referencia_de_distancia(cliente):
+    """La ruta de menor distancia no es una opción: es referencia del panel."""
+    datos = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB", "validar": True}
+    ).json()
+
+    assert "referencia_distancia" in datos
+    assert datos["referencia_distancia"]["distancia_total_km"] <= (
+        datos["opciones"]["rapida"]["distancia_total_km"] + 1e-6
+    )
 
 
 def test_bellman_ford_reporta_pasadas(cliente):
@@ -233,6 +282,7 @@ def test_ruta_por_defecto_no_corre_bellman_ford(cliente):
     assert r.status_code == 200
 
     datos = r.json()
-    assert "bfs" in datos and "dijkstra" in datos
+    assert set(datos["opciones"]) == {"rapida", "barata", "menos_escalas"}
     assert "bellman_ford" not in datos
     assert "comparacion" not in datos
+    assert "referencia_distancia" not in datos

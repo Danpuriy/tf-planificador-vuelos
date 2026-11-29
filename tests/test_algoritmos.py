@@ -370,3 +370,149 @@ def test_costo_total_es_la_suma_de_los_tramos():
     suma = sum(t["costo_usd"] for t in ruta.detalle_tramos)
 
     assert ruta.costo_total_usd == pytest.approx(suma, abs=0.05)
+
+
+# ===========================================================================
+# CRITERIOS DE OPTIMIZACIÓN: TIEMPO Y COSTO
+# ===========================================================================
+def grafo_directo_largo() -> GrafoVuelos:
+    """El directo A->D mide 2000 km; A->B->D mide 1800 km pero suma una escala."""
+    g = GrafoVuelos()
+    for codigo in ("A", "B", "D"):
+        g.agregar_nodo(codigo)
+    g.agregar_arista("A", "D", 2000.0)
+    g.agregar_arista("A", "B", 900.0)
+    g.agregar_arista("B", "D", 900.0)
+    return g
+
+
+def grafo_directo_rodeo() -> GrafoVuelos:
+    """El directo A->D mide 5000 km; la escala por B mide 2500 km y gana en tiempo."""
+    g = GrafoVuelos()
+    for codigo in ("A", "B", "D"):
+        g.agregar_nodo(codigo)
+    g.agregar_arista("A", "D", 5000.0)
+    g.agregar_arista("A", "B", 1200.0)
+    g.agregar_arista("B", "D", 1300.0)
+    return g
+
+
+def grafo_costo_vs_tiempo() -> GrafoVuelos:
+    """El directo de 2000 km es el más rápido; la escala de 500 km es la más barata."""
+    g = GrafoVuelos()
+    for codigo in ("A", "B", "D"):
+        g.agregar_nodo(codigo)
+    g.agregar_arista("A", "D", 2000.0)
+    g.agregar_arista("A", "B", 250.0)
+    g.agregar_arista("B", "D", 250.0)
+    return g
+
+
+def test_peso_tiempo_incluye_los_90_min_de_escala():
+    """El peso de una arista debe ser vuelo + rodaje + los 90 min de conexión."""
+    from algoritmos import TIEMPO_ESCALA_MIN, tiempo_tramo_min
+
+    g = grafo_directo_largo()
+    u = g._indice_de["A"]
+    arista = g._adyacencia[u][0]
+
+    esperado = tiempo_tramo_min(arista.km) + TIEMPO_ESCALA_MIN
+    assert g._peso_tiempo(u, arista) == pytest.approx(esperado)
+
+
+def test_dijkstra_tiempo_prefiere_el_directo_aunque_sea_mas_largo():
+    """Más kilómetros puede ser menos tiempo: la escala pesa 90 min."""
+    g = grafo_directo_largo()
+
+    por_distancia = g.dijkstra_min_distancia("A", "D")
+    por_tiempo = g.dijkstra_min_tiempo("A", "D")
+
+    assert por_distancia.camino == ["A", "B", "D"]
+    assert por_tiempo.camino == ["A", "D"]
+    assert por_tiempo.tiempo_total_min < por_distancia.tiempo_total_min
+
+
+def test_dijkstra_tiempo_puede_preferir_una_escala():
+    """Un directo con rodeo puede ser más lento que una conexión corta."""
+    from algoritmos import tiempo_tramo_min
+
+    g = grafo_directo_rodeo()
+
+    por_tiempo = g.dijkstra_min_tiempo("A", "D")
+    tiempo_del_directo = tiempo_tramo_min(5000.0)
+
+    assert por_tiempo.camino == ["A", "B", "D"]
+    assert por_tiempo.escalas == 1
+    assert por_tiempo.tiempo_total_min < tiempo_del_directo
+
+
+def test_dijkstra_costo_puede_diferir_del_de_tiempo():
+    """Costo y tiempo castigan las escalas con pendientes distintas."""
+    g = grafo_costo_vs_tiempo()
+
+    barata = g.dijkstra_min_costo("A", "D")
+    rapida = g.dijkstra_min_tiempo("A", "D")
+
+    assert barata.camino == ["A", "B", "D"]
+    assert rapida.camino == ["A", "D"]
+    assert barata.costo_total_usd < rapida.costo_total_usd
+
+
+def test_dijkstra_costo_no_es_peor_que_ninguna_opcion():
+    """La ruta más barata no puede costar más que otra ruta válida."""
+    g = grafo_costo_vs_tiempo()
+
+    barata = g.dijkstra_min_costo("A", "D")
+    for otra in (g.dijkstra_min_distancia("A", "D"), g.dijkstra_min_tiempo("A", "D")):
+        assert barata.costo_total_usd <= otra.costo_total_usd + 1e-9
+
+
+def test_tiempo_optimizado_no_es_peor_que_bfs():
+    """Dijkstra-tiempo nunca puede tardar más que la ruta de BFS."""
+    g = grafo_ejemplo()
+
+    rapida = g.dijkstra_min_tiempo("A", "D")
+    bfs = g.bfs_min_escalas("A", "D")
+
+    assert rapida.tiempo_total_min <= bfs.tiempo_total_min + 1e-9
+
+
+def test_tiempo_reportado_cuenta_una_sola_vez_la_escala():
+    """El tiempo mostrado no debe duplicar los 90 min que ya lleva el peso."""
+    g = grafo_ejemplo()
+
+    ruta = g.dijkstra_min_tiempo("A", "D")
+    suma_tramos = sum(t["tiempo_min"] for t in ruta.detalle_tramos)
+
+    assert ruta.tiempo_total_min == pytest.approx(
+        suma_tramos + 90.0 * ruta.escalas, abs=0.2
+    )
+
+
+def test_bellman_ford_tiempo_coincide_con_dijkstra_tiempo():
+    """Mismo peso, mismo resultado: si difieren, hay un bug."""
+    random.seed(2024)
+
+    for _ in range(15):
+        nodos = [f"N{i}" for i in range(5)]
+        g = GrafoVuelos()
+        for nodo in nodos:
+            g.agregar_nodo(nodo)
+
+        for a, b in itertools.permutations(nodos, 2):
+            if random.random() < 0.4:
+                g.agregar_arista(a, b, round(random.uniform(1, 3000), 2))
+
+        for origen in nodos:
+            for destino in nodos:
+                if origen == destino:
+                    continue
+
+                dij = g.dijkstra_min_tiempo(origen, destino)
+                bf = g.bellman_ford_min_tiempo(origen, destino)
+
+                assert bf.encontrada == dij.encontrada
+                if dij.encontrada:
+                    assert bf.tiempo_total_min == pytest.approx(
+                        dij.tiempo_total_min, abs=1e-6
+                    )

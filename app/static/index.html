@@ -6,7 +6,7 @@
 <title>Planificador de Vuelos · AeroRutas</title>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-<link rel="stylesheet" href="/static/styles.css?v=12" />
+<link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
 
@@ -24,8 +24,8 @@
   </div>
 
   <nav class="nav-derecha">
-    <span>Rutas por distancia</span>
-    <span>Rutas por escalas</span>
+    <span>Rutas por tiempo</span>
+    <span>Rutas por costo</span>
     <span class="aviso-mockup">Complejidad Algorítmica</span>
   </nav>
 </header>
@@ -35,7 +35,7 @@
 
   <div class="hero">
     <h1>¿A dónde querés <em>volar</em>?</h1>
-    <p>Compará rutas por distancia, tiempo y costo sobre la red aérea mundial real.</p>
+    <p>Tres formas de volar el mismo mapa: la más rápida, la más barata y la de menos escalas.</p>
   </div>
 
   <div class="tarjeta-busqueda">
@@ -155,20 +155,27 @@
 
   <!-- Cómo elige cada algoritmo -->
   <div class="populares">
-    <h2>Cómo elige cada algoritmo</h2>
+    <h2>Tres criterios, un solo grafo</h2>
     <div class="grid-populares">
       <div class="destino g1">
+        <span class="iata-badge">DIJ</span>
+        <div>
+          <div class="nombre">Más rápida</div>
+          <div class="desde">Dijkstra con peso de tiempo: cada conexión suma 90 min, así que las escalas se castigan solas.</div>
+        </div>
+      </div>
+      <div class="destino g3">
+        <span class="iata-badge">DIJ</span>
+        <div>
+          <div class="nombre">Más barata</div>
+          <div class="desde">El mismo Dijkstra con peso de costo: tarifa fija por tramo más el precio por kilómetro.</div>
+        </div>
+      </div>
+      <div class="destino g4">
         <span class="iata-badge">BFS</span>
         <div>
           <div class="nombre">Menos escalas</div>
-          <div class="desde">Recorre el grafo por niveles. La primera vez que llega al destino usó la menor cantidad de tramos posibles.</div>
-        </div>
-      </div>
-      <div class="destino g2">
-        <span class="iata-badge">DIJ</span>
-        <div>
-          <div class="nombre">Menos kilómetros</div>
-          <div class="desde">Siempre expande el aeropuerto más cercano al origen, así que el primer camino que llega al destino es el más corto.</div>
+          <div class="desde">BFS recorre por niveles: la primera vez que llega al destino usó la menor cantidad de tramos.</div>
         </div>
       </div>
     </div>
@@ -203,21 +210,13 @@
 
       <div class="titulo-resultados">
         <h2>Elegí tu vuelo</h2>
-        <span id="res-opciones">2 opciones encontradas</span>
+        <span id="res-opciones">3 opciones encontradas</span>
       </div>
 
       <div class="selector-tramos" id="selector-tramos" hidden></div>
 
-      <div class="orden">
-        <button class="activo">Mejor</button>
-        <button>Más barato</button>
-        <button>Más rápido</button>
-        <button>Menos escalas</button>
-      </div>
-
-      <div class="nota-orden" id="nota-orden" hidden></div>
-
       <div id="lista-vuelos"></div>
+      <div id="lista-itinerarios"></div>
       <div id="panel-comparacion"></div>
       <div id="panel-validacion"></div>
 
@@ -287,6 +286,6 @@
 
 <!-- ============================ LEAFLET ============================ -->
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=12"></script>
+<script src="/static/app.js?v=13"></script>
 </body>
 </html>
