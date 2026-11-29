@@ -1469,6 +1469,15 @@ button { font-family: inherit; }
 
 .boleto-horas i { font-style: normal; font-weight: 500; color: var(--suave); }
 
+/* Marca de "+1" cuando la salida o la llegada caen al día siguiente. */
+.boleto-horas .dia-siguiente {
+  margin-left: 1px;
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ambar);
+  vertical-align: super;
+}
+
 .boleto-ruta { grid-area: ruta; font-size: 11px; font-weight: 600; letter-spacing: .02em; }
 .boleto-detalle { grid-area: detalle; font-size: 10.5px; color: var(--suave); }
 

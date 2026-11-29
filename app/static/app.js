@@ -686,8 +686,14 @@ function renderizarItinerarios() {
                   it.espera_total_min
                 )} min de espera`;
 
+          // Un boleto puede salir o llegar al día siguiente: sin la marca,
+          // "23:01 → 10:58" parece un error de signo.
+          const sale = minutosAHora(it.salida_min);
+          const llega = minutosAHora(it.llegada_min);
+          const marca = (h) => (h.dia > 0 ? `${h.hora}<small class="dia-siguiente">+${h.dia}</small>` : h.hora);
+
           return `<button class="boleto" data-boleto="${indice}">
-            <span class="boleto-horas">${it.salida}<i>→</i>${it.llegada}</span>
+            <span class="boleto-horas">${marca(sale)}<i>→</i>${marca(llega)}</span>
             <span class="boleto-ruta">${it.camino.join(" · ")}</span>
             <span class="boleto-detalle">${formatearDuracion(it.tiempo_total_min)} · ${escalasTexto}</span>
             <span class="boleto-precio">${formatearPrecio(precioConPasajeros(it.costo_total_usd))}</span>

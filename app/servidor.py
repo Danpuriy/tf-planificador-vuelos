@@ -349,6 +349,11 @@ def calcular_ruta(
 
     elegidos = destacados(itinerarios)
 
+    # La lista publica va por hora de salida: es lo que espera quien lee
+    # "todos los vuelos del dia". `recolectar` los ordena por duracion, que es
+    # lo util para elegir los destacados, no para mostrarlos.
+    por_hora = sorted(itinerarios, key=lambda i: (i.salida_min, i.tiempo_total_min))
+
     respuesta = {
         "origen": _info_publica(o),
         "destino": _info_publica(d),
@@ -361,7 +366,7 @@ def calcular_ruta(
                 elegidos["menos_escalas"], tiempo_escalas, "escalas"
             ),
         },
-        "itinerarios": [_opcion_publica(i) for i in itinerarios[:MAX_ITINERARIOS]],
+        "itinerarios": [_opcion_publica(i) for i in por_hora[:MAX_ITINERARIOS]],
     }
 
     # Validación opcional: Bellman-Ford-tiempo debe coincidir con Dijkstra-tiempo.
