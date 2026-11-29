@@ -149,6 +149,34 @@ def test_opcion_menos_escalas_tiene_menos_tramos(cliente):
         assert tramos <= otra["tramos"]
 
 
+def test_itinerarios_salen_ordenados_por_hora_de_salida(cliente):
+    """La lista se muestra como "todos los vuelos del día": va por hora.
+
+    `recolectar` los ordena por duración, que sirve para elegir los destacados
+    pero no para leerlos. Este test fija el orden de la respuesta pública.
+    """
+    itinerarios = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB", "hora": "00:00"}
+    ).json()["itinerarios"]
+
+    assert len(itinerarios) > 1
+    salidas = [i["salida_min"] for i in itinerarios]
+    assert salidas == sorted(salidas)
+
+
+def test_hora_filtra_las_salidas_anteriores(cliente):
+    """Pedir una hora más tarde no puede devolver boletos que ya salieron."""
+    temprano = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB", "hora": "00:00"}
+    ).json()["itinerarios"]
+    tarde = cliente.get(
+        "/api/ruta", params={"origen": "LIM", "destino": "BSB", "hora": "20:00"}
+    ).json()["itinerarios"]
+
+    assert all(i["salida_min"] >= 20 * 60 for i in tarde)
+    assert len(tarde) <= len(temprano)
+
+
 def test_ruta_origen_inexistente_da_404(cliente):
     r = cliente.get("/api/ruta", params={"origen": "ZZZ", "destino": "SCL"})
     assert r.status_code == 404
